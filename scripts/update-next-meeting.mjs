@@ -29,6 +29,14 @@ const toDate = (s) => new Date(`${s}T00:00:00Z`);
 const addDays = (d, n) => new Date(d.getTime() + n * 86400000);
 const today = toDate(todayStr);
 
+// Holiday pause: no changes before this date (Central time). Set to '' to turn off.
+// Dec 2026: paused over the holiday break so the Jan 12, 2027 meeting stays listed.
+const PAUSE_UNTIL = '2027-01-11';
+if (PAUSE_UNTIL && today < toDate(PAUSE_UNTIL)) {
+  console.log(`Paused until ${PAUSE_UNTIL}. No change.`);
+  process.exit(0);
+}
+
 const src = readFileSync(FILE, 'utf8');
 
 const monthRe = /(<div class="month">)([A-Z]{3})(<\/div>)/;
