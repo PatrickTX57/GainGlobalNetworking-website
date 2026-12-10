@@ -107,6 +107,7 @@ export async function onRequestPost({ request, env }) {
     referredBy: clean(data.referred_by),
     emailOptIn: isOn(data.email_optin),
     smsOptIn: isOn(data.sms_optin),
+    smsMarketingOptIn: isOn(data.sms_marketing_optin),
   };
 
   const headers = { 'Content-Type': 'application/json' };
