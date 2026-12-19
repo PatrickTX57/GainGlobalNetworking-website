@@ -1,26 +1,35 @@
 // Cloudflare Pages Function: POST /api/register
 //
 // Receives the Guest Registration form, checks the Cloudflare Turnstile token
-// on the server, then forwards the submission to the n8n workflow
-// "Gain Global — Contact Form to Airtable" (Airtable, Google Sheet, Mailchimp,
-// Salesmsg).
+// on the server, then creates or updates the guest as a contact in GoHighLevel
+// (GainGlobal Networking sub-account).
 //
 // Environment variables (Cloudflare dashboard -> Workers & Pages ->
 // gainglobalnetworking-website -> Settings -> Variables and Secrets):
 //   TURNSTILE_SECRET_KEY  (Secret, required)  Turnstile widget secret key
-//   N8N_FORM_SECRET       (Secret, optional)  sent to n8n as X-GGN-Form-Secret
-//                                             so n8n can ignore anything that
-//                                             didn't come through this function
-//   N8N_WEBHOOK_URL       (Text, optional)    overrides the default webhook URL
+//   GHL_PRIVATE_TOKEN     (Secret, required)  GHL Private Integration token for
+//                                             the GainGlobal sub-account, with
+//                                             contacts.write + contacts.readonly
+//   GHL_LOCATION_ID       (Text, optional)    overrides the GainGlobal location id
 //   GGN_APP_WEBHOOK_URL   (Text, optional)    the Gain Global member app's guest
 //                                             endpoint; when set, every verified
 //                                             submission is also forwarded there
 //   GGN_APP_FORM_SECRET   (Secret, optional)  sent to the app as X-GGN-Form-Secret
 
-const DEFAULT_N8N_WEBHOOK_URL =
-  'https://bloomtx.app.n8n.cloud/webhook/gain-global-contact-form';
 const SITEVERIFY_URL = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
 const TURNSTILE_ACTION = 'guest-registration';
+
+const GHL_API = 'https://services.leadconnectorhq.com';
+const GHL_VERSION = '2021-07-28';
+const DEFAULT_GHL_LOCATION_ID = 'Bm6jL1sYONvDK5iKRUvj'; // Gain Global Networking
+// GHL contact custom fields (GainGlobal sub-account)
+const GHL_FIELD_PROFESSION = 'dbA5NJjrLUwwyk58aIfD'; // contact.profession
+const GHL_FIELD_INVITED_BY = 'Vt1Yaqu5hsTqwdO2D2eI'; // contact.invited_by
+// Tags added to every website guest, plus one per consent box ticked.
+const TAG_GUEST = 'website guest registration';
+const TAG_EMAIL_OPTIN = 'email opt-in (website)';
+const TAG_SMS_OPTIN = 'sms consent - service (website)';
+const TAG_SMS_MARKETING_OPTIN = 'sms consent - marketing (website)';
 
 const REQUIRED = ['first_name', 'last_name', 'email', 'phone', 'profession'];
 const MAX_LEN = 200;
@@ -34,6 +43,15 @@ function json(body, status = 200) {
 
 function clean(value) {
   return typeof value === 'string' ? value.trim().slice(0, MAX_LEN) : '';
+}
+
+// GHL matches and texts by E.164 numbers, so turn a US number like
+// (214) 555-0100 into +12145550100. Anything else is passed through as typed.
+function toE164(value) {
+  const digits = value.replace(/\D/g, '');
+  if (digits.length === 10) return `+1${digits}`;
+  if (digits.length === 11 && digits.startsWith('1')) return `+${digits}`;
+  return value;
 }
 
 function isOn(value) {
@@ -97,7 +115,6 @@ export async function onRequestPost({ request, env }) {
     return json({ success: false, message: 'The security check failed. Please refresh the page and try again.' }, 403);
   }
 
-  // --- Forward to n8n ---
   const payload = {
     firstName: clean(data.first_name),
     lastName: clean(data.last_name),
@@ -110,19 +127,63 @@ export async function onRequestPost({ request, env }) {
     smsMarketingOptIn: isOn(data.sms_marketing_optin),
   };
 
-  const headers = { 'Content-Type': 'application/json' };
-  if (env.N8N_FORM_SECRET) headers['X-GGN-Form-Secret'] = env.N8N_FORM_SECRET;
+  // --- Create or update the contact in GHL ---
+  if (!env.GHL_PRIVATE_TOKEN) {
+    console.error('GHL_PRIVATE_TOKEN is not set');
+    return json({ success: false, message: 'The form is not fully set up yet. Please email info@gainglobalnetworking.com.' }, 500);
+  }
 
+  const ghlHeaders = {
+    Authorization: `Bearer ${env.GHL_PRIVATE_TOKEN}`,
+    Version: GHL_VERSION,
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+  };
+
+  const customFields = [{ id: GHL_FIELD_PROFESSION, field_value: payload.profession }];
+  if (payload.referredBy) customFields.push({ id: GHL_FIELD_INVITED_BY, field_value: payload.referredBy });
+
+  let contactId;
   try {
-    const res = await fetch(env.N8N_WEBHOOK_URL || DEFAULT_N8N_WEBHOOK_URL, {
+    // Upsert matches an existing contact by email/phone. Tags are added in a
+    // separate call below, because tags sent on upsert can replace the
+    // contact's existing tags (e.g. a returning member's).
+    const res = await fetch(`${GHL_API}/contacts/upsert`, {
       method: 'POST',
-      headers,
-      body: JSON.stringify(payload),
+      headers: ghlHeaders,
+      body: JSON.stringify({
+        locationId: env.GHL_LOCATION_ID || DEFAULT_GHL_LOCATION_ID,
+        firstName: payload.firstName,
+        lastName: payload.lastName,
+        email: payload.email,
+        phone: toE164(payload.phone),
+        source: 'Website guest registration',
+        customFields,
+      }),
     });
-    if (!res.ok) throw new Error(`n8n responded ${res.status}`);
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(`GHL upsert responded ${res.status}: ${JSON.stringify(body).slice(0, 300)}`);
+    contactId = body?.contact?.id;
+    if (!contactId) throw new Error('GHL upsert returned no contact id');
   } catch (err) {
-    console.error('Forwarding to n8n failed', err);
+    console.error('Creating the GHL contact failed', err);
     return json({ success: false, message: 'Something went wrong. Please try again, or email info@gainglobalnetworking.com.' }, 502);
+  }
+
+  const tags = [TAG_GUEST];
+  if (payload.emailOptIn) tags.push(TAG_EMAIL_OPTIN);
+  if (payload.smsOptIn) tags.push(TAG_SMS_OPTIN);
+  if (payload.smsMarketingOptIn) tags.push(TAG_SMS_MARKETING_OPTIN);
+  try {
+    const res = await fetch(`${GHL_API}/contacts/${encodeURIComponent(contactId)}/tags`, {
+      method: 'POST',
+      headers: ghlHeaders,
+      body: JSON.stringify({ tags }),
+    });
+    // The contact is already saved, so a tag hiccup is logged, not surfaced.
+    if (!res.ok) console.error(`GHL add-tags responded ${res.status}`);
+  } catch (err) {
+    console.error('Adding GHL tags failed', err);
   }
 
   // --- Also register the guest in the Gain Global member app (optional) ---

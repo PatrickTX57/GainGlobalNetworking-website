@@ -136,8 +136,8 @@ const TURNSTILE_SITE_KEY =
     if (button) button.disabled = true;
 
     try {
-      // functions/api/register.js checks the Turnstile token, then passes the
-      // submission on to n8n (Airtable, Google Sheet, Mailchimp, Salesmsg).
+      // functions/api/register.js checks the Turnstile token, then creates or
+      // updates the guest as a contact in GoHighLevel (GainGlobal sub-account).
       const response = await fetch(form.action, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
