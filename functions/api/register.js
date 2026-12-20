@@ -91,7 +91,7 @@ export async function onRequestPost({ request, env }) {
   }
   if (!env.TURNSTILE_SECRET_KEY) {
     console.error('TURNSTILE_SECRET_KEY is not set');
-    return json({ success: false, message: 'The form is not fully set up yet. Please email info@gainglobalnetworking.com.' }, 500);
+    return json({ success: false, code: 'setup-turnstile', message: 'The form is not fully set up yet (code S1). Please email info@gainglobalnetworking.com.' }, 500);
   }
 
   const verifyBody = new FormData();
@@ -130,7 +130,7 @@ export async function onRequestPost({ request, env }) {
   // --- Create or update the contact in GHL ---
   if (!env.GHL_PRIVATE_TOKEN) {
     console.error('GHL_PRIVATE_TOKEN is not set');
-    return json({ success: false, message: 'The form is not fully set up yet. Please email info@gainglobalnetworking.com.' }, 500);
+    return json({ success: false, code: 'setup-ghl', message: 'The form is not fully set up yet (code S2). Please email info@gainglobalnetworking.com.' }, 500);
   }
 
   const ghlHeaders = {
@@ -167,7 +167,7 @@ export async function onRequestPost({ request, env }) {
     if (!contactId) throw new Error('GHL upsert returned no contact id');
   } catch (err) {
     console.error('Creating the GHL contact failed', err);
-    return json({ success: false, message: 'Something went wrong. Please try again, or email info@gainglobalnetworking.com.' }, 502);
+    return json({ success: false, code: 'ghl-error', message: 'Something went wrong (code G1). Please try again, or email info@gainglobalnetworking.com.' }, 502);
   }
 
   const tags = [TAG_GUEST];
